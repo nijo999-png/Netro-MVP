@@ -1,0 +1,916 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Netro - E-commerce App</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+    <style>
+        body {
+            font-family: 'Inter', sans-serif;
+        }
+        .horizontal-scroll {
+            overflow-x: auto;
+            white-space: nowrap;
+            scrollbar-width: none; /* For Firefox */
+            -ms-overflow-style: none; /* For Internet Explorer and Edge */
+        }
+        .horizontal-scroll::-webkit-scrollbar {
+            display: none; /* For Chrome, Safari, and Opera */
+        }
+    </style>
+    <script type="module">
+        // Firebase imports
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+        import { getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+        import { getFirestore, doc, getDoc, addDoc, setDoc, updateDoc, deleteDoc, onSnapshot, collection, query, where, arrayUnion, arrayRemove, getDocs, writeBatch } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+        import { setLogLevel } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+
+        setLogLevel('Debug');
+
+        // Global variables for Firebase
+        const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+        const firebaseConfig = typeof __firebase_config !== 'undefined' ? JSON.parse(__firebase_config) : {};
+        const initialAuthToken = typeof __initial_auth_token !== 'undefined' ? __initial_auth_token : null;
+
+        // Initialize Firebase
+        const app = initializeApp(firebaseConfig);
+        const db = getFirestore(app);
+        const auth = getAuth(app);
+        
+        let userId = null;
+        let products = [];
+        let userLikes = [];
+        let cartItems = [];
+        let isAuthReady = false;
+        let currentFilter = 'All';
+        let searchQuery = '';
+
+        const productGrid = document.getElementById('product-grid');
+        const cartModal = document.getElementById('cart-modal');
+        const cartContent = document.getElementById('cart-content');
+        const cartCountBadge = document.getElementById('cart-count-badge');
+        const cartTotalSpan = document.getElementById('cart-total');
+        const checkoutBtn = document.getElementById('checkout-btn');
+        const modalContainer = document.getElementById('modal-container');
+        const modalContent = document.getElementById('modal-content');
+        const userIdDisplay = document.getElementById('user-id-display');
+        const messageBox = document.getElementById('message-box');
+        const messageText = document.getElementById('message-text');
+        const searchInput = document.getElementById('search-input');
+
+        // Authentication and Data Listeners
+        onAuthStateChanged(auth, async (user) => {
+            if (user) {
+                userId = user.uid;
+                userIdDisplay.textContent = `User ID: ${userId}`;
+                isAuthReady = true;
+
+                // Listen for changes to products and user data
+                setupRealtimeListeners();
+            } else {
+                try {
+                    if (initialAuthToken) {
+                        await signInWithCustomToken(auth, initialAuthToken);
+                    } else {
+                        await signInAnonymously(auth);
+                    }
+                } catch (error) {
+                    console.error("Firebase Auth error:", error);
+                    showMessage("Error logging in. Please check your console.", "error");
+                }
+            }
+        });
+
+        function setupRealtimeListeners() {
+            // Public Products Listener
+            const productsRef = collection(db, `/artifacts/${appId}/public/data/products`);
+            onSnapshot(productsRef, (snapshot) => {
+                products = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+                renderProducts();
+            }, (error) => {
+                console.error("Error fetching products:", error);
+                showMessage("Could not load products. Check your console.", "error");
+            });
+
+            // Private User Data Listener
+            const userDocRef = doc(db, `/artifacts/${appId}/users/${userId}/data/userData`);
+            onSnapshot(userDocRef, (docSnap) => {
+                if (docSnap.exists()) {
+                    const data = docSnap.data();
+                    userLikes = data.likes || [];
+                    cartItems = data.cart || [];
+                } else {
+                    userLikes = [];
+                    cartItems = [];
+                }
+                updateCartUI();
+                renderProducts(); // Update heart icons based on new likes
+            }, (error) => {
+                console.error("Error fetching user data:", error);
+                showMessage("Could not load user data. Check your console.", "error");
+            } );
+
+            // Listen to the specific crowd drop product for live updates
+            const crowdDropProductRef = doc(db, `/artifacts/${appId}/public/data/products/crowd-drop-burger`);
+            onSnapshot(crowdDropProductRef, (docSnap) => {
+                if (docSnap.exists() && document.getElementById('crowd-drop-page')) {
+                    const product = {id: docSnap.id, ...docSnap.data()};
+                    updateCrowdDropUI(product);
+                }
+            });
+        }
+
+        // Add dummy product data if the collection is empty
+        async function addDummyData() {
+            const productsRef = collection(db, `/artifacts/${appId}/public/data/products`);
+            
+            // Delete all existing products to ensure we use the updated list
+            const snapshot = await getDocs(productsRef);
+            if (!snapshot.empty) {
+                const deleteBatch = writeBatch(db);
+                snapshot.forEach(doc => {
+                    deleteBatch.delete(doc.ref);
+                });
+                await deleteBatch.commit();
+            }
+            
+            const productsToAdd = [
+                { id: "crowd-drop-burger", name: "Signature Veg Burger", price: 250.00, image: "https://images.unsplash.com/photo-1594918732865-c7e1967201d4?q=80&w=1964&auto=format&fit=crop", description: "A delicious, classic veggie burger with fresh toppings and our special sauce.", category: "Restaurants", shop: "Burger House", crowdDrop: { target: 300, tiers: { tier1: { min: 50, discount: 20 }, tier2: { min: 300, discount: 50 } }, participants: [] } },
+                { name: "Vintage Leather Jacket", price: 4500.00, image: "https://images.unsplash.com/photo-1599427015569-83c793732860?q=80&w=1974&auto=format&fit=crop", description: "A classic leather jacket with a worn-in look.", category: "Fashion", shop: "Style Hub" },
+                { name: "Handmade Ceramic Mug", price: 750.00, image: "https://images.unsplash.com/photo-1590898492080-6927a72d7f8d?q=80&w=1887&auto=format&fit=crop", description: "Each mug is uniquely crafted by local artisans.", category: "Home Goods", shop: "Artisan Crafts" },
+                { name: "Minimalist Smartwatch", price: 22000.00, image: "https://images.unsplash.com/photo-1549487053-56543b35583b?q=80&w=1965&auto=format&fit=crop", description: "Tracks your activity and notifications with a simple interface.", category: "Electronics", shop: "Tech World" },
+                { name: "Organic Lavender Soap", price: 250.00, image: "https://images.unsplash.com/photo-1596541223402-992383161c87?q=80&w=1965&auto=format&fit=crop", description: "Relax and rejuvenate with this natural, organic soap.", category: "Wellness", shop: "Nature's Corner" },
+                { name: "Classic Board Game", price: 1800.00, image: "https://images.unsplash.com/photo-1627915570534-725345a9b71e?q=80&w=1965&auto=format&fit=crop", description: "A fun-filled strategy game for the whole family.", category: "Entertainment", shop: "Game Zone" },
+                { name: "Stainless Steel Water Bottle", price: 700.00, image: "https://images.unsplash.com/photo-1621211756546-d84a7a8d5f3d?q=80&w=1887&auto=format&fit=crop", description: "Keeps your drinks cold for 24 hours and hot for 12.", category: "Accessories", shop: "Eco Living" },
+                { name: "Gourmet Coffee Beans", price: 450.00, image: "https://images.unsplash.com/photo-1502444330082-2a70b991136c?q=80&w=1887&auto=format&fit=crop", description: "Freshly roasted, single-origin coffee beans.", category: "Grocery", shop: "The Coffee Pot" },
+                { name: "Diamond Stud Earrings", price: 35000.00, image: "https://images.unsplash.com/photo-1597576596172-1b12b5d4e177?q=80&w=1887&auto=format&fit=crop", description: "Elegant diamond studs for any occasion.", category: "Jewellery", shop: "Kochi Gems" },
+                { name: "Men's Designer Suit", price: 15000.00, image: "https://images.unsplash.com/photo-1601736647971-8785a22d7d06?q=80&w=1887&auto=format&fit=crop", description: "A sleek and modern suit, perfect for business.", category: "Fashion", shop: "Style Hub", crowdDrop: { target: 10, maxDiscount: 0.30, participants: [] } },
+                { name: "Fresh Organic Apples", price: 120.00, image: "https://images.unsplash.com/photo-1589139268383-7d84814e5b8d?q=80&w=1935&auto=format&fit=crop", description: "Crisp and juicy apples from a local farm.", category: "Supermarkets", shop: "Fresh Mart", crowdDrop: { target: 20, maxDiscount: 0.15, participants: [] } },
+                { name: "Luxury Salon Haircut", price: 1800.00, image: "https://images.unsplash.com/photo-1560946029-45ab833d7b81?q=80&w=1887&auto=format&fit=crop", description: "A professional haircut and styling session.", category: "Salons", shop: "Kochi Styles" },
+                { name: "Interior Design Service", price: 50000.00, image: "https://images.unsplash.com/photo-1618220179428-22790b461013?q=80&w=1887&auto=format&fit=crop", description: "Full-service interior design for your home.", category: "Services", shop: "Urban Builders" },
+                { name: "LULU Fresh Produce", price: 350.00, image: "https://images.unsplash.com/photo-1582260656041-0672e47c1a82?q=80&w=1965&auto=format&fit=crop", description: "A selection of fresh fruits and vegetables from LULU.", category: "Supermarkets", shop: "LULU" },
+                { name: "Carrefour Dairy Pack", price: 275.00, image: "https://images.unsplash.com/photo-1629837936173-673b64c8d5c9?q=80&w=1935&auto=format&fit=crop", description: "Milk, cheese, and yogurt from Carrefour's dairy section.", category: "Supermarkets", shop: "Carrefour" },
+                { name: "Westzone Snack Assortment", price: 180.00, image: "https://images.unsplash.com/photo-1586968051770-38148b6f3c4c?q=80&w=1887&auto=format&fit=crop", description: "A variety pack of popular snacks from Westzone.", category: "Supermarkets", shop: "Westzone" }
+            ];
+            
+            const addBatch = writeBatch(db);
+            productsToAdd.forEach(product => {
+                const newDocRef = product.id ? doc(productsRef, product.id) : doc(productsRef);
+                addBatch.set(newDocRef, product);
+            });
+            await addBatch.commit();
+            
+            showMessage("Dummy products refreshed!", "success");
+        }
+
+        // Initial dummy data load
+        window.onload = () => {
+            if (isAuthReady) {
+                addDummyData();
+            } else {
+                const unsubscribe = onAuthStateChanged(auth, (user) => {
+                    if (user) {
+                        addDummyData();
+                        unsubscribe();
+                    }
+                });
+            }
+        };
+
+        // UI Rendering Functions
+        function renderProducts() {
+            productGrid.innerHTML = '';
+            const filteredProducts = products.filter(p => {
+                const matchesCategory = currentFilter === 'All' || p.category === currentFilter;
+                const matchesSearch = p.name.toLowerCase().includes(searchQuery.toLowerCase()) || 
+                                      p.category.toLowerCase().includes(searchQuery.toLowerCase()) ||
+                                      p.shop.toLowerCase().includes(searchQuery.toLowerCase());
+                return matchesCategory && matchesSearch;
+            });
+            
+            if (filteredProducts.length === 0) {
+                productGrid.innerHTML = '<p class="text-center text-gray-500 col-span-1 sm:col-span-2 lg:col-span-3 xl:col-span-4">No products match your search or filter.</p>';
+            }
+            filteredProducts.forEach(product => {
+                const isLiked = userLikes.includes(product.id);
+                const isAddedToCart = cartItems.some(item => item.id === product.id);
+
+                let crowdDropBadge = '';
+                if (product.crowdDrop) {
+                    const currentParticipants = product.crowdDrop.participants ? product.crowdDrop.participants.length : 0;
+                    const progress = product.crowdDrop.tiers ? (currentParticipants / product.crowdDrop.target) * 100 : (currentParticipants / product.crowdDrop.target) * 100;
+                    crowdDropBadge = `
+                        <div class="absolute top-2 left-2 bg-purple-600 text-white text-xs font-bold px-3 py-1 rounded-full shadow-md z-10">
+                            Crowd Drop!
+                        </div>
+                    `;
+                }
+
+                const card = document.createElement('div');
+                card.className = 'bg-white rounded-xl shadow-lg hover:shadow-xl transition-shadow duration-300 overflow-hidden group';
+                card.innerHTML = `
+                    <div class="relative">
+                        <img src="${product.image}" alt="${product.name}" class="w-full h-48 object-cover object-center transition-transform duration-300 group-hover:scale-105">
+                        ${crowdDropBadge}
+                        <button onclick="toggleLike('${product.id}')" class="absolute top-2 right-2 bg-white/70 backdrop-blur-sm rounded-full p-2 text-red-500 shadow-md transition-transform transform hover:scale-110">
+                            <svg class="w-6 h-6 ${isLiked ? 'fill-red-500' : 'fill-none stroke-red-500 stroke-2'}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                <path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"></path>
+                            </svg>
+                        </button>
+                    </div>
+                    <div class="p-4 flex flex-col items-center text-center">
+                        <h3 class="text-xl font-semibold mb-2">${product.name}</h3>
+                        <p class="text-gray-600 text-sm font-semibold uppercase mb-2">${product.category}</p>
+                        <p class="text-lg text-gray-800 font-bold mb-4">₹${product.price.toFixed(2)}</p>
+                        <div class="flex flex-col space-y-2 w-full">
+                            <button onclick="openProductModal('${product.id}')" class="bg-indigo-600 text-white font-semibold py-2 px-4 rounded-lg hover:bg-indigo-700 transition-colors duration-200 shadow-md">
+                                Quick View
+                            </button>
+                            <button onclick="addToCart('${product.id}')" class="bg-gray-200 text-gray-800 font-semibold py-2 px-4 rounded-lg hover:bg-gray-300 transition-colors duration-200 shadow-md">
+                                ${isAddedToCart ? 'Add More' : 'Add to Cart'}
+                            </button>
+                        </div>
+                    </div>
+                `;
+                card.querySelector('button[onclick*="openProductModal"]').addEventListener('click', (event) => {
+                    event.preventDefault();
+                    if (product.crowdDrop) {
+                        openCrowdDropModal(product.id);
+                    } else {
+                        openProductModal(product.id);
+                    }
+                });
+                productGrid.appendChild(card);
+            });
+        }
+
+        function updateCartUI() {
+            cartContent.innerHTML = '';
+            let total = 0;
+            const itemsWithQuantities = cartItems.reduce((acc, item) => {
+                acc[item.id] = (acc[item.id] || 0) + 1;
+                return acc;
+            }, {});
+
+            if (Object.keys(itemsWithQuantities).length === 0) {
+                cartContent.innerHTML = '<p class="text-center text-gray-500">Your cart is empty.</p>';
+                checkoutBtn.classList.add('hidden');
+            } else {
+                checkoutBtn.classList.remove('hidden');
+                Object.keys(itemsWithQuantities).forEach(productId => {
+                    const product = products.find(p => p.id === productId);
+                    const quantity = itemsWithQuantities[productId];
+                    if (product) {
+                        const itemTotal = product.price * quantity;
+                        total += itemTotal;
+                        const cartItemDiv = document.createElement('div');
+                        cartItemDiv.className = 'flex justify-between items-center bg-gray-100 p-4 rounded-lg mb-2 shadow-sm';
+                        cartItemDiv.innerHTML = `
+                            <div class="flex items-center space-x-4">
+                                <img src="${product.image}" alt="${product.name}" class="w-16 h-16 rounded-md object-cover">
+                                <div class="flex-1">
+                                    <p class="font-semibold text-gray-900">${product.name}</p>
+                                    <p class="text-sm text-gray-600">₹${product.price.toFixed(2)} x ${quantity}</p>
+                                </div>
+                            </div>
+                            <div class="flex items-center space-x-2">
+                                <span class="font-bold text-gray-800">₹${itemTotal.toFixed(2)}</span>
+                                <button onclick="removeFromCart('${product.id}')" class="bg-red-500 text-white rounded-full p-1 hover:bg-red-600 transition-colors duration-200">
+                                    <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4" viewBox="0 0 20 20" fill="currentColor">
+                                        <path fill-rule="evenodd" d="M9 2a1 1 0 00-.894.553L7.382 4H4a1 1 0 000 2v10a2 2 0 002 2h8a2 2 0 002-2V6a1 1 0 100-2h-3.382l-.724-1.447A1 1 0 0011 2H9zM7 8a1 1 0 012 0v6a1 1 0 11-2 0V8zm6 0a1 1 0 11-2 0v6a1 1 0 112 0V8z" clip-rule="evenodd" />
+                                    </svg>
+                                </button>
+                            </div>
+                        `;
+                        cartContent.appendChild(cartItemDiv);
+                    }
+                });
+            }
+            cartCountBadge.textContent = cartItems.length;
+            cartTotalSpan.textContent = total.toFixed(2);
+        }
+        
+        // Product Modal
+        function openProductModal(productId) {
+            const product = products.find(p => p.id === productId);
+            if (!product) return;
+            const isLiked = userLikes.includes(productId);
+            const isAddedToCart = cartItems.some(item => item.id === productId);
+            const isFashion = product.category === 'Fashion';
+
+            modalContent.innerHTML = `
+                <div class="flex flex-col md:flex-row bg-white rounded-xl overflow-hidden shadow-2xl relative">
+                    <button onclick="closeModal()" class="absolute top-4 right-4 text-gray-500 hover:text-gray-900 transition-colors duration-200">
+                        <svg class="w-8 h-8" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                            <line x1="18" y1="6" x2="6" y2="18"></line>
+                            <line x1="6" y1="6" x2="18" y2="18"></line>
+                        </svg>
+                    </button>
+                    <div class="md:w-1/2 p-4 flex justify-center items-center bg-gray-100">
+                        <img src="${product.image}" alt="${product.name}" class="rounded-lg max-h-96 w-auto object-contain">
+                    </div>
+                    <div class="md:w-1/2 p-8 flex flex-col justify-between">
+                        <div>
+                            <h2 class="text-3xl font-bold mb-2">${product.name}</h2>
+                            <p class="text-gray-600 text-sm font-semibold uppercase mb-4">${product.category}</p>
+                            <p class="text-2xl font-bold text-indigo-600 mb-6">₹${product.price.toFixed(2)}</p>
+                            <p class="text-gray-700 leading-relaxed mb-6">${product.description}</p>
+                        </div>
+                        <div class="flex flex-col space-y-4">
+                            ${isFashion ? `
+                                <button id="style-guide-btn" onclick="getStyleGuide('${product.name}', '${product.description}', this)" class="w-full bg-purple-600 text-white font-semibold py-3 px-4 rounded-full shadow-lg transition-transform transform hover:scale-105">
+                                    <span class="inline-flex items-center">
+                                        <svg class="w-5 h-5 mr-2" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg">
+                                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M11.049 2.927c.3-.921 1.603-.921 1.902 0l1.503 4.629a1 1 0 00.95.691h4.871c.969 0 1.371 1.24.588 1.81l-3.94 2.858a1 1 0 00-.364 1.118l1.503 4.629c.3.921-.755 1.683-1.54 1.118l-3.94-2.858a1 1 0 00-1.176 0l-3.94 2.858c-.784.565-1.84-.197-1.54-1.118l1.503-4.629a1 1 0 00-.364-1.118L2.094 9.055c-.783-.57-.38-1.81.588-1.81h4.871a1 1 0 00.95-.691l1.503-4.629z"></path>
+                                        </svg>
+                                        Get Style Advice ✨
+                                    </span>
+                                </button>
+                            ` : ''}
+                            <div class="flex items-center space-x-4">
+                                <button onclick="toggleLike('${product.id}')" class="flex items-center justify-center p-3 rounded-full text-red-500 bg-red-100 transition-colors hover:bg-red-200">
+                                    <svg class="w-8 h-8 ${isLiked ? 'fill-red-500' : 'fill-none stroke-red-500 stroke-2'}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                        <path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"></path>
+                                    </svg>
+                                </button>
+                                <button onclick="addToCart('${product.id}'); closeModal();" class="flex-1 bg-indigo-600 text-white font-semibold py-3 rounded-full shadow-lg transition-transform transform hover:scale-105">
+                                    ${isAddedToCart ? 'Add Another' : 'Add to Cart'}
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            `;
+            modalContainer.classList.remove('hidden');
+        }
+        
+        // Crowd Drop Functionality
+        window.openCrowdDropPage = async () => {
+            const crowdDropProduct = products.find(p => p.id === 'crowd-drop-burger');
+            if (!crowdDropProduct) {
+                showMessage("Crowd Drop product not found. Please try refreshing.", "error");
+                return;
+            }
+            openCustomModal('Crowd Drop: The Burger Drop', `
+                <div id="crowd-drop-page" class="p-4 md:p-8 bg-gray-50 rounded-xl">
+                    <!-- UI will be updated by a listener -->
+                </div>
+            `);
+            // The onSnapshot listener will handle updating the UI for this page
+            updateCrowdDropUI(crowdDropProduct);
+        };
+        
+        function updateCrowdDropUI(product) {
+            const pageContainer = document.getElementById('crowd-drop-page');
+            if (!pageContainer) return;
+
+            const currentParticipants = product.crowdDrop.participants ? product.crowdDrop.participants.length : 0;
+            let discount = 0;
+            let progress = 0;
+            let progressText = '';
+            
+            // Tiered discount logic for restaurants
+            if (currentParticipants < 50) {
+                discount = 0;
+                progress = (currentParticipants / 50) * 100;
+                progressText = `Join to unlock discount! (${currentParticipants}/50)`;
+            } else if (currentParticipants < 300) {
+                discount = 20;
+                progress = (currentParticipants / 300) * 100;
+                progressText = `₹20 discount unlocked! (${currentParticipants}/300)`;
+            } else {
+                discount = 50;
+                progress = 100;
+                progressText = `₹50 discount unlocked! Target Reached!`;
+            }
+
+            const originalPrice = product.price;
+            const currentPrice = originalPrice - discount;
+
+            const hasJoined = product.crowdDrop.participants && product.crowdDrop.participants.includes(userId);
+            const progressBarColor = progress >= 100 ? 'bg-green-500' : 'bg-indigo-600';
+            const actionButton = hasJoined
+                ? `<button disabled class="w-full bg-gray-400 text-white font-semibold py-3 rounded-full cursor-not-allowed">You've Joined!</button>`
+                : `<button onclick="joinCrowdDrop('${product.id}')" class="w-full bg-indigo-600 text-white font-semibold py-3 rounded-full shadow-lg transition-transform transform hover:scale-105">Join Crowd Drop</button>`;
+
+            pageContainer.innerHTML = `
+                <img src="${product.image}" alt="${product.name}" class="w-full rounded-xl mb-6 shadow-md">
+                <h3 class="text-3xl font-bold mb-2 text-center">${product.name}</h3>
+                <p class="text-lg text-gray-500 mb-4 text-center">Original Price: <span class="line-through">₹${originalPrice.toFixed(2)}</span></p>
+                <p class="text-4xl font-extrabold text-green-600 mb-6 text-center">Now: ₹${currentPrice.toFixed(2)}</p>
+                <div class="w-full bg-gray-200 rounded-full h-4 mb-2">
+                    <div class="h-4 rounded-full transition-all duration-500 ${progressBarColor}" style="width: ${progress}%;"></div>
+                </div>
+                <p class="text-center text-sm font-semibold text-gray-700 mb-6">${progressText}</p>
+                <div class="bg-white rounded-lg p-6 shadow-sm mb-6">
+                    <h4 class="font-bold text-lg mb-2">Discount Tiers</h4>
+                    <ul class="space-y-2 text-gray-700">
+                        <li><span class="font-semibold">0 - 49 orders:</span> No discount</li>
+                        <li><span class="font-semibold">50 - 299 orders:</span> Everyone gets a ₹20 discount!</li>
+                        <li><span class="font-semibold">300+ orders:</span> Everyone gets a massive ₹50 discount!</li>
+                    </ul>
+                </div>
+                ${actionButton}
+            `;
+        }
+        
+        window.joinCrowdDrop = async (productId) => {
+            if (!isAuthReady) {
+                showMessage("Authentication not ready. Please wait.", "error");
+                return;
+            }
+            try {
+                const productRef = doc(db, `/artifacts/${appId}/public/data/products/${productId}`);
+                const docSnap = await getDoc(productRef);
+                const currentParticipants = docSnap.data().crowdDrop.participants || [];
+
+                if (currentParticipants.includes(userId)) {
+                    showMessage("You have already joined this crowd drop!", "error");
+                    return;
+                }
+
+                await updateDoc(productRef, {
+                    'crowdDrop.participants': arrayUnion(userId)
+                });
+                showMessage("You have joined the crowd drop!", "success");
+            } catch (e) {
+                console.error("Error joining crowd drop:", e);
+                showMessage("Error joining crowd drop. Check console for details.", "error");
+            }
+        };
+
+        // LLM Integration
+        async function getStyleGuide(productName, productDescription, button) {
+            button.disabled = true;
+            button.innerHTML = '<span class="inline-flex items-center">Generating...</span>';
+            const apiKey = ""; 
+            const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-05-20:generateContent?key=${apiKey}`;
+            const prompt = `You are a world-class fashion stylist and lifestyle expert. Your tone is warm, creative, and inspiring. Provide a concise, single-paragraph style guide for a customer considering purchasing a "${productName}". The product description is: "${productDescription}". Suggest outfits, occasions, and a mood for this product. Be enthusiastic and helpful, and use markdown for bolding key ideas.`;
+            const payload = {
+                contents: [{ parts: [{ text: prompt }] }],
+                systemInstruction: { parts: [{ text: "You are a professional fashion stylist." }] },
+            };
+
+            try {
+                const response = await fetch(apiUrl, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(payload)
+                });
+                if (!response.ok) throw new Error(`API error: ${response.status}`);
+                const result = await response.json();
+                const styleGuideText = result.candidates?.[0]?.content?.parts?.[0]?.text;
+                
+                if (styleGuideText) {
+                    displayStyleGuide(styleGuideText);
+                } else {
+                    showMessage("Couldn't generate style advice. Please try again.", "error");
+                }
+            } catch (e) {
+                console.error("Gemini API error:", e);
+                showMessage("An error occurred. Please try again later.", "error");
+            } finally {
+                button.disabled = false;
+                button.innerHTML = `
+                    <span class="inline-flex items-center">
+                        <svg class="w-5 h-5 mr-2" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M11.049 2.927c.3-.921 1.603-.921 1.902 0l1.503 4.629a1 1 0 00.95.691h4.871c.969 0 1.371 1.24.588 1.81l-3.94 2.858a1 1 0 00-.364 1.118l1.503 4.629c.3.921-.755 1.683-1.54 1.118l-3.94-2.858a1 1 0 00-1.176 0l-3.94 2.858c-.784.565-1.84-.197-1.54-1.118l1.503-4.629a1 1 0 00-.364-1.118L2.094 9.055c-.783-.57-.38-1.81.588-1.81h4.871a1 1 0 00.95-.691l1.503-4.629z"></path>
+                        </svg>
+                        Get Style Advice ✨
+                    </span>
+                `;
+            }
+        }
+        
+        function displayStyleGuide(text) {
+            const guideHtml = `<div class="mt-8 p-6 bg-gray-50 rounded-lg border border-gray-200">
+                <h3 class="text-xl font-bold mb-3 text-center">Your Style Guide</h3>
+                <p class="text-gray-700">${text}</p>
+            </div>`;
+            const contentDiv = modalContent.querySelector('.flex.flex-col.md\\:flex-row > div:nth-child(2)');
+            contentDiv.insertAdjacentHTML('beforeend', guideHtml);
+        }
+
+        function closeModal() {
+            modalContainer.classList.add('hidden');
+        }
+        
+        // Data Manipulation Functions
+        async function addToCart(productId) {
+            if (!isAuthReady) {
+                showMessage("Authentication not ready. Please wait.", "error");
+                return;
+            }
+            try {
+                const userDocRef = doc(db, `/artifacts/${appId}/users/${userId}/data/userData`);
+                const product = products.find(p => p.id === productId);
+                await setDoc(userDocRef, { cart: arrayUnion(product) }, { merge: true });
+                showMessage("Item added to cart!", "success");
+            } catch (e) {
+                console.error("Error adding item to cart:", e);
+                showMessage("Error adding to cart. Check console for details.", "error");
+            }
+        }
+
+        async function removeFromCart(productId) {
+            if (!isAuthReady) {
+                showMessage("Authentication not ready. Please wait.", "error");
+                return;
+            }
+            
+            // To remove only one instance of the product from the cart
+            const itemToRemove = cartItems.find(item => item.id === productId);
+            if (!itemToRemove) return;
+
+            const updatedCart = [...cartItems];
+            const index = updatedCart.indexOf(itemToRemove);
+            if (index > -1) {
+                updatedCart.splice(index, 1);
+            }
+
+            try {
+                const userDocRef = doc(db, `/artifacts/${appId}/users/${userId}/data/userData`);
+                await updateDoc(userDocRef, { cart: updatedCart });
+                showMessage("Item removed from cart!", "success");
+            } catch (e) {
+                console.error("Error removing item from cart:", e);
+                showMessage("Error removing from cart. Check console for details.", "error");
+            }
+        }
+        
+        async function clearCart() {
+             if (!isAuthReady) return;
+            try {
+                const userDocRef = doc(db, `/artifacts/${appId}/users/${userId}/data/userData`);
+                await updateDoc(userDocRef, { cart: [] });
+                showMessage("Cart cleared successfully!", "success");
+                cartModal.classList.add('hidden');
+            } catch (e) {
+                console.error("Error clearing cart:", e);
+                showMessage("Error clearing cart. Check console for details.", "error");
+            }
+        }
+
+        async function toggleLike(productId) {
+            if (!isAuthReady) {
+                showMessage("Authentication not ready. Please wait.", "error");
+                return;
+            }
+            try {
+                const userDocRef = doc(db, `/artifacts/${appId}/users/${userId}/data/userData`);
+                if (userLikes.includes(productId)) {
+                    await updateDoc(userDocRef, { likes: arrayRemove(productId) });
+                    showMessage("Removed from your likes!", "success");
+                } else {
+                    await setDoc(userDocRef, { likes: arrayUnion(productId) }, { merge: true });
+                    showMessage("Added to your likes!", "success");
+                }
+            } catch (e) {
+                console.error("Error toggling like:", e);
+                showMessage("Error liking product. Check console for details.", "error");
+            }
+        }
+        
+        // Category filtering
+        window.filterByCategory = (category) => {
+            currentFilter = category;
+            const categoryButtons = document.querySelectorAll('#category-list button');
+            categoryButtons.forEach(btn => {
+                if (btn.textContent.trim() === category) {
+                    btn.classList.add('bg-indigo-600', 'text-white');
+                    btn.classList.remove('bg-gray-200', 'text-gray-800');
+                } else {
+                    btn.classList.remove('bg-indigo-600', 'text-white');
+                    btn.classList.add('bg-gray-200', 'text-gray-800');
+                }
+            });
+            renderProducts();
+        };
+        
+        // Search functionality
+        searchInput.addEventListener('input', (e) => {
+            searchQuery = e.target.value;
+            renderProducts();
+        });
+
+        // Simulated Feature Functions
+        window.openVault = () => {
+             openCustomModal('Netro Vault: Digital Gold', `
+                <div class="p-4 md:p-8 bg-gray-50 rounded-xl">
+                    <div class="flex items-center justify-between mb-4">
+                        <span class="text-2xl font-bold">Gold Price Chart</span>
+                        <div class="flex items-center space-x-2 text-sm font-semibold text-gray-700">
+                            <span class="text-green-500">+$2.55 (+0.14%)</span>
+                        </div>
+                    </div>
+                    <canvas id="vault-chart" class="w-full h-64 bg-white rounded-lg shadow-inner"></canvas>
+                    <div class="flex justify-between items-center mt-4 text-center">
+                        <div>
+                            <p class="text-sm text-gray-500">Gold (per gram)</p>
+                            <p class="text-xl font-bold text-gray-800" id="current-price">₹6,250</p>
+                        </div>
+                        <div>
+                            <p class="text-sm text-gray-500">Your Holdings</p>
+                            <p class="text-xl font-bold text-gray-800">10g</p>
+                        </div>
+                        <div>
+                            <p class="text-sm text-gray-500">Today's Profit</p>
+                            <p class="text-xl font-bold text-green-500">+₹1,250</p>
+                        </div>
+                    </div>
+                    <div class="flex items-center space-x-4 mt-8">
+                        <button onclick="showMessage('Simulated buy order placed!', 'success')" class="flex-1 bg-green-500 text-white font-bold py-3 px-6 rounded-full shadow-lg transition-transform transform hover:scale-105">Buy</button>
+                        <button onclick="showMessage('Simulated sell order placed!', 'success')" class="flex-1 bg-red-500 text-white font-bold py-3 px-6 rounded-full shadow-lg transition-transform transform hover:scale-105">Sell</button>
+                    </div>
+                </div>
+             `);
+             drawCandlestickChart();
+        };
+
+        window.openBiddingHub = () => {
+             openCustomModal('Bidding Hub (Simulated)', `
+                <div class="text-center p-8">
+                    <h3 class="text-3xl font-bold mb-4">Bidding Hub</h3>
+                    <p class="text-gray-600 mb-6">This is where you'll find live auctions and exclusive price drops on real-world assets.</p>
+                    <div class="flex justify-center items-center space-x-4 bg-gray-100 rounded-lg p-6">
+                        <div class="text-center">
+                            <p class="text-xl font-bold">Upcoming Auction</p>
+                            <p class="text-gray-500">Luxury Watch</p>
+                            <p class="text-gray-700 font-semibold">Bids start in: 02:45:10</p>
+                        </div>
+                    </div>
+                </div>
+            `);
+        };
+
+        function drawCandlestickChart() {
+            const canvas = document.getElementById('vault-chart');
+            if (!canvas) return;
+
+            const ctx = canvas.getContext('2d');
+            canvas.width = canvas.offsetWidth;
+            canvas.height = canvas.offsetHeight;
+            
+            const data = [
+                { open: 6150, high: 6200, low: 6100, close: 6180 },
+                { open: 6180, high: 6250, low: 6170, close: 6220 },
+                { open: 6220, high: 6300, low: 6210, close: 6280 },
+                { open: 6280, high: 6290, low: 6250, close: 6260 },
+                { open: 6260, high: 6290, low: 6240, close: 6270 },
+                { open: 6270, high: 6280, low: 6250, close: 6275 },
+                { open: 6275, high: 6300, low: 6260, close: 6295 },
+                { open: 6295, high: 6320, low: 6290, close: 6310 },
+                { open: 6310, high: 6315, low: 6280, close: 6290 },
+                { open: 6290, high: 6305, low: 6270, close: 6285 },
+                { open: 6285, high: 6290, low: 6260, close: 6275 },
+                { open: 6275, high: 6290, low: 6270, close: 6280 },
+                { open: 6280, high: 6300, low: 6275, close: 6290 },
+                { open: 6290, high: 6305, low: 6285, close: 6295 },
+                { open: 6295, high: 6310, low: 6280, close: 6305 },
+                { open: 6305, high: 6320, low: 6290, close: 6315 },
+                { open: 6315, high: 6325, low: 6300, close: 6310 },
+                { open: 6310, high: 6330, low: 6305, close: 6325 },
+                { open: 6325, high: 6340, low: 6315, close: 6335 },
+                { open: 6335, high: 6350, low: 6320, close: 6345 }
+            ];
+
+            const width = canvas.width;
+            const height = canvas.height;
+            const barWidth = width / data.length;
+            const padding = 10;
+            const minPrice = Math.min(...data.map(d => d.low)) - 100;
+            const maxPrice = Math.max(...data.map(d => d.high)) + 100;
+            const priceRange = maxPrice - minPrice;
+
+            ctx.clearRect(0, 0, width, height);
+            
+            // Draw candlesticks
+            data.forEach((d, i) => {
+                const x = i * barWidth + barWidth / 2;
+                const openY = height - ((d.open - minPrice) / priceRange) * height;
+                const closeY = height - ((d.close - minPrice) / priceRange) * height;
+                const highY = height - ((d.high - minPrice) / priceRange) * height;
+                const lowY = height - ((d.low - minPrice) / priceRange) * height;
+
+                const color = d.close > d.open ? '#22c55e' : '#ef4444';
+                
+                // Draw line
+                ctx.beginPath();
+                ctx.strokeStyle = color;
+                ctx.lineWidth = 1;
+                ctx.moveTo(x, highY);
+                ctx.lineTo(x, lowY);
+                ctx.stroke();
+
+                // Draw body
+                ctx.fillStyle = color;
+                ctx.fillRect(x - barWidth / 3, Math.min(openY, closeY), barWidth / 1.5, Math.abs(openY - closeY));
+            });
+
+            // Draw y-axis labels
+            ctx.fillStyle = '#6b7280';
+            ctx.font = '10px Inter';
+            for (let i = 0; i <= 5; i++) {
+                const price = minPrice + (priceRange / 5) * i;
+                const y = height - ((price - minPrice) / priceRange) * height;
+                ctx.fillText(`₹${price.toFixed(0)}`, 5, y - 2);
+            }
+        }
+
+        // Utility Functions
+        function showMessage(msg, type) {
+            messageText.textContent = msg;
+            messageBox.className = `fixed bottom-4 left-1/2 -translate-x-1/2 px-6 py-3 rounded-full text-white shadow-xl transition-transform duration-300 transform scale-100 z-50 ${type === 'success' ? 'bg-green-500' : 'bg-red-500'}`;
+            setTimeout(() => {
+                messageBox.classList.remove('scale-100');
+                messageBox.classList.add('scale-0');
+            }, 3000);
+        }
+
+        function openCustomModal(title, content) {
+            modalContent.innerHTML = `
+                <div class="bg-white rounded-xl overflow-hidden shadow-2xl relative">
+                    <button onclick="closeModal()" class="absolute top-4 right-4 text-gray-500 hover:text-gray-900 transition-colors duration-200">
+                        <svg class="w-8 h-8" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                            <line x1="18" y1="6" x2="6" y2="18"></line>
+                            <line x1="6" y1="6" x2="18" y2="18"></line>
+                        </svg>
+                    </button>
+                    <div class="p-8">
+                        <h2 class="text-3xl font-bold text-gray-800 mb-6 text-center">${title}</h2>
+                        ${content}
+                    </div>
+                </div>
+            `;
+            modalContainer.classList.remove('hidden');
+        }
+
+        // Expose functions to the global scope for onclick attributes
+        window.openCart = () => cartModal.classList.remove('hidden');
+        window.closeCart = () => cartModal.classList.add('hidden');
+        window.openProductModal = openProductModal;
+        window.closeModal = closeModal;
+        window.toggleLike = toggleLike;
+        window.addToCart = addToCart;
+        window.removeFromCart = removeFromCart;
+        window.clearCart = clearCart;
+        window.checkout = () => {
+            if (cartItems.length > 0) {
+                showMessage("Checkout successful! (Simulated)", "success");
+                clearCart();
+            } else {
+                showMessage("Your cart is empty.", "error");
+            }
+        };
+        window.getStyleGuide = getStyleGuide;
+        window.displayStyleGuide = displayStyleGuide;
+        window.openCrowdDropPage = openCrowdDropPage;
+    </script>
+</head>
+<body class="bg-gray-100 font-sans text-gray-900 leading-relaxed antialiased">
+
+    <!-- Message Box -->
+    <div id="message-box" class="fixed bottom-4 left-1/2 -translate-x-1/2 px-6 py-3 rounded-full text-white shadow-xl transition-transform duration-300 transform scale-0 z-50">
+        <span id="message-text"></span>
+    </div>
+
+    <!-- Main Container -->
+    <div class="container mx-auto p-4 md:p-8">
+
+        <!-- Header -->
+        <header class="flex flex-col md:flex-row justify-between items-center mb-8 space-y-4 md:space-y-0">
+            <div class="flex flex-col">
+                <h1 class="text-4xl md:text-5xl font-extrabold text-indigo-700">Netro</h1>
+                <p class="mt-2 text-sm text-gray-500 font-mono" id="user-id-display">Connecting to Firebase...</p>
+            </div>
+            <div class="flex items-center space-x-4">
+                <div class="relative">
+                    <input type="text" id="search-input" placeholder="Search products, shops, categories..." class="w-64 md:w-80 pl-10 pr-4 py-2 rounded-full shadow-md focus:outline-none focus:ring-2 focus:ring-indigo-500 transition-all duration-200">
+                    <svg class="absolute left-3 top-1/2 transform -translate-y-1/2 w-5 h-5 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"></path>
+                    </svg>
+                </div>
+                <button onclick="openBiddingHub()" class="p-2 rounded-full bg-white shadow-lg hover:shadow-xl transition-shadow duration-300 flex items-center">
+                    <svg class="w-6 h-6 mr-1" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17.657 16.657L13.414 20.9a1.998 1.998 0 01-2.827 0l-4.244-4.243a8 8 0 1111.314 0z"></path><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 11a3 3 0 11-6 0 3 3 0 016 0z"></path></svg>
+                    <span class="text-sm font-semibold text-gray-700 hidden md:block">Bidding Hub</span>
+                </button>
+                <button onclick="openVault()" class="p-2 rounded-full bg-white shadow-lg hover:shadow-xl transition-shadow duration-300 flex items-center">
+                    <svg class="w-6 h-6 mr-1" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z"></path></svg>
+                    <span class="text-sm font-semibold text-gray-700 hidden md:block">Vault</span>
+                </button>
+                <button onclick="openCrowdDropPage()" class="p-2 rounded-full bg-white shadow-lg hover:shadow-xl transition-shadow duration-300 flex items-center">
+                    <svg class="w-6 h-6 mr-1" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M11.049 2.927c.3-.921 1.603-.921 1.902 0l1.503 4.629a1 1 0 00.95.691h4.871c.969 0 1.371 1.24.588 1.81l-3.94 2.858a1 1 0 00-.364 1.118l1.503 4.629c.3.921-.755 1.683-1.54 1.118l-3.94-2.858a1 1 0 00-1.176 0l-3.94 2.858c-.784.565-1.84-.197-1.54-1.118l1.503-4.629a1 1 0 00-.364-1.118L2.094 9.055c-.783-.57-.38-1.81.588-1.81h4.871a1 1 0 00.95-.691l1.503-4.629z"></path></svg>
+                    <span class="text-sm font-semibold text-gray-700 hidden md:block">Crowd Drop</span>
+                </button>
+                <button onclick="openCart()" class="relative p-2 rounded-full bg-white shadow-lg hover:shadow-xl transition-shadow duration-300">
+                    <svg class="w-8 h-8 text-gray-700" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                        <circle cx="9" cy="21" r="1"></circle>
+                        <circle cx="20" cy="21" r="1"></circle>
+                        <path d="M1 1h4l2.68 13.39a2 2 0 0 0 2 1.61h9.72a2 2 0 0 0 2-1.61L23 6H6"></path>
+                    </svg>
+                    <span id="cart-count-badge" class="absolute top-0 right-0 inline-flex items-center justify-center px-2 py-1 text-xs font-bold leading-none text-red-100 transform translate-x-1/2 -translate-y-1/2 bg-red-600 rounded-full">0</span>
+                </button>
+            </div>
+        </header>
+
+        <!-- Categories -->
+        <div class="mb-8 overflow-x-auto horizontal-scroll">
+            <div id="category-list" class="flex flex-nowrap space-x-2 pb-2">
+                <button onclick="filterByCategory('All')" class="bg-indigo-600 text-white text-sm font-semibold py-2 px-4 rounded-full transition-colors duration-200 flex-none shadow-md flex items-center space-x-2">
+                    <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 6h16M4 12h16M4 18h16"></path></svg>
+                    <span>All</span>
+                </button>
+                <button onclick="filterByCategory('Supermarkets')" class="bg-gray-200 text-gray-800 text-sm font-semibold py-2 px-4 rounded-full transition-colors duration-200 flex-none shadow-md flex items-center space-x-2">
+                    <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 3h2l.4 2M7 13h10l4-8H5.4M7 13L5.4 5M7 13l-2.293 2.293c-.63.63-.184 1.707.707 1.707H17m0 0a2 2 0 100 4 2 2 0 000-4zm-8 2a2 2 0 11-4 0 2 2 0 014 0z"></path></svg>
+                    <span>Supermarkets</span>
+                </button>
+                <button onclick="filterByCategory('Grocery')" class="bg-gray-200 text-gray-800 text-sm font-semibold py-2 px-4 rounded-full transition-colors duration-200 flex-none shadow-md flex items-center space-x-2">
+                    <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M16 11V7a4 4 0 00-8 0v4M5 9h14l1 12H4L5 9z"></path></svg>
+                    <span>Grocery</span>
+                </button>
+                <button onclick="filterByCategory('Fashion')" class="bg-gray-200 text-gray-800 text-sm font-semibold py-2 px-4 rounded-full transition-colors duration-200 flex-none shadow-md flex items-center space-x-2">
+                    <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.418 0h.582v-5m-19 9.324a.5.5 0 01-.19-.444L14.478 2.378a1 1 0 011.944 0l1.07 3.21a.5.5 0 01-.19.444M11.5 21a1 1 0 100-2 1 1 0 000 2zm-7 0a1 1 0 100-2 1 1 0 000 2zm14 0a1 1 0 100-2 1 1 0 000 2zM12 18v3m4.5-3.5a1 1 0 011.414 0l1.586 1.586A1 1 0 0121 21.5V22a1 1 0 01-1 1h-1a1 1 0 01-1-1v-.5l-.414-.414a1 1 0 010-1.414L18 18.5V18a1 1 0 011-1h1a1 1 0 011 1v.5zM3.5 17.5a1 1 0 011.414 0L6.5 19.086V20a1 1 0 01-1 1H4a1 1 0 01-1-1v-.5z"></path></svg>
+                    <span>Fashion</span>
+                </button>
+                <button onclick="filterByCategory('Jewellery')" class="bg-gray-200 text-gray-800 text-sm font-semibold py-2 px-4 rounded-full transition-colors duration-200 flex-none shadow-md flex items-center space-x-2">
+                    <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5.5 13.5l1.5 1.5M18.5 13.5l-1.5 1.5M12 16.5l-2.5 4.5 2.5 2.5 2.5-2.5-2.5-4.5zM12 2a4 4 0 014 4v2a4 4 0 01-8 0V6a4 4 0 014-4z"></path></svg>
+                    <span>Jewellery</span>
+                </button>
+                <button onclick="filterByCategory('Restaurants')" class="bg-gray-200 text-gray-800 text-sm font-semibold py-2 px-4 rounded-full transition-colors duration-200 flex-none shadow-md flex items-center space-x-2">
+                    <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 10h18M3 14h18m-9-4v8m-7 0h14a2 2 0 002-2V8a2 2 0 00-2-2H5a2 2 0 00-2 2v8a2 2 0 002 2z"></path></svg>
+                    <span>Restaurants</span>
+                </button>
+                <button onclick="filterByCategory('Salons')" class="bg-gray-200 text-gray-800 text-sm font-semibold py-2 px-4 rounded-full transition-colors duration-200 flex-none shadow-md flex items-center space-x-2">
+                    <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M14 6L8 12 14 18M18 12L12 18 18 24"></path></svg>
+                    <span>Salons</span>
+                </button>
+                <button onclick="filterByCategory('Services')" class="bg-gray-200 text-gray-800 text-sm font-semibold py-2 px-4 rounded-full transition-colors duration-200 flex-none shadow-md flex items-center space-x-2">
+                    <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 6V4m0 2a2 2 0 100 4m0-4c3.314 0 6 2.686 6 6v2a2 2 0 01-2 2h-4a2 2 0 01-2-2v-2c0-3.314 2.686-6 6-6zM15 15.5l.5-1.5 2 1.5-2.5-4.5-2.5 4.5 2 1.5.5-1.5-2 1.5zm-5 0l-.5-1.5-2 1.5 2.5-4.5 2.5 4.5-2 1.5-.5-1.5z"></path></svg>
+                    <span>Services</span>
+                </button>
+                <button onclick="filterByCategory('Builders')" class="bg-gray-200 text-gray-800 text-sm font-semibold py-2 px-4 rounded-full transition-colors duration-200 flex-none shadow-md flex items-center space-x-2">
+                    <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 2a10 10 0 1010 10A10 10 0 0012 2zm0 18a8 8 0 118-8 8 8 0 01-8 8zm4-12a1 1 0 10-2 0 1 1 0 002 0zm-8 0a1 1 0 10-2 0 1 1 0 002 0zM7 15l2 2 4-4"></path></svg>
+                    <span>Builders</span>
+                </button>
+                <button onclick="filterByCategory('Entertainment')" class="bg-gray-200 text-gray-800 text-sm font-semibold py-2 px-4 rounded-full transition-colors duration-200 flex-none shadow-md flex items-center space-x-2">
+                    <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm-2 0H5a2 2 0 01-2-2v-6a2 2 0 012-2h2a2 2 0 012 2v6a2 2 0 01-2 2zM15 19v-6a2 2 0 00-2-2h-2a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm-2 0h-2a2 2 0 01-2-2v-6a2 2 0 012-2h2a2 2 0 012 2v6a2 2 0 01-2 2zM21 19v-6a2 2 0 00-2-2h-2a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm-2 0h-2a2 2 0 01-2-2v-6a2 2 0 012-2h2a2 2 0 012 2v6a2 2 0 01-2 2z"></path></svg>
+                    <span>Entertainment</span>
+                </button>
+                <button onclick="filterByCategory('Wellness')" class="bg-gray-200 text-gray-800 text-sm font-semibold py-2 px-4 rounded-full transition-colors duration-200 flex-none shadow-md flex items-center space-x-2">
+                    <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 21a9 9 0 009-9H3a9 9 0 009 9z"></path></svg>
+                    <span>Wellness</span>
+                </button>
+                <button onclick="filterByCategory('Electronics')" class="bg-gray-200 text-gray-800 text-sm font-semibold py-2 px-4 rounded-full transition-colors duration-200 flex-none shadow-md flex items-center space-x-2">
+                    <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 18a6 6 0 100-12 6 6 0 000 12zM12 22v-4m0-4v-4m0-4v-4m0 4h4m-4 0h-4m4 0a4 4 0 100 8 4 4 0 000-8z"></path></svg>
+                    <span>Electronics</span>
+                </button>
+            </div>
+        </div>
+
+        <!-- Product Grid -->
+        <main class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-6" id="product-grid">
+            <!-- Products will be rendered here by JavaScript -->
+        </main>
+
+    </div>
+
+    <!-- Cart Modal -->
+    <div id="cart-modal" class="fixed inset-0 bg-gray-900 bg-opacity-75 z-40 hidden flex items-center justify-center p-4">
+        <div class="bg-white rounded-xl shadow-2xl w-full max-w-lg max-h-[90vh] flex flex-col">
+            <div class="flex justify-between items-center p-6 border-b border-gray-200">
+                <h2 class="text-2xl font-bold text-gray-800">Your Cart</h2>
+                <button onclick="closeCart()" class="text-gray-500 hover:text-gray-900 transition-colors">
+                    <svg class="w-8 h-8" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                        <line x1="18" y1="6" x2="6" y2="18"></line>
+                        <line x1="6" y1="6" x2="18" y2="18"></line>
+                    </svg>
+                </button>
+            </div>
+            <div id="cart-content" class="p-6 overflow-y-auto flex-1">
+                <!-- Cart items will be rendered here -->
+            </div>
+            <div class="p-6 border-t border-gray-200">
+                <div class="flex justify-between items-center mb-4">
+                    <span class="text-lg font-bold">Total:</span>
+                    <span class="text-2xl font-extrabold text-indigo-600">₹<span id="cart-total">0.00</span></span>
+                </div>
+                <button id="checkout-btn" onclick="checkout()" class="w-full bg-indigo-600 text-white font-semibold py-4 rounded-lg hover:bg-indigo-700 transition-colors duration-200 shadow-md">
+                    Proceed to Checkout
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Product Detail Modal -->
+    <div id="modal-container" class="fixed inset-0 bg-gray-900 bg-opacity-75 z-50 flex items-center justify-center p-4 hidden">
+        <div id="modal-content" class="relative w-full max-w-5xl rounded-xl">
+            <!-- Product details will be rendered here -->
+        </div>
+    </div>
+
+</body>
+</html>
